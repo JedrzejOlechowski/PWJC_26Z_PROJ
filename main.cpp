@@ -1,58 +1,70 @@
 #include <exception>
-#include <filesystem>
 #include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
-#include "DataLoader.h"
+#include "ArgumentParser.h"
 #include "BasicSolver.h"
+#include "DataLoader.h"
+#include "MatchingValidator.h"
+#include "ResultWriter.h"
+
+namespace {
+
+constexpr int kExitDataError = 1;
+constexpr int kExitArgumentError = 2;
+
+// Wybór metody na podstawie --mode; obsługa plików nie zależy od wybranej metody.
+MatchingResult solve(const Config& config, const Dataset& a, const Dataset& b) {
+    switch (config.mode) {
+        case SolverMode::Basic:
+            return solveBasic(a, b, config.threshold, config.penalty);
+        case SolverMode::Exact:
+        case SolverMode::Local:
+            break;
+    }
+    throw std::runtime_error("mode '" + modeName(config.mode) + "' is not implemented yet");
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
-    const std::filesystem::path defaultDirectory = "PWJC_przyklady/data";
-
-    std::filesystem::path pathA = argc > 1
-        ? std::filesystem::path(argv[1])
-        : defaultDirectory / "basic_A.txt";
-    std::filesystem::path pathB = argc > 2
-        ? std::filesystem::path(argv[2])
-        : defaultDirectory / "basic_B.txt";
+    const std::string programName = argc > 0 ? argv[0] : "prog";
 
     try {
-        const Dataset datasetA = readDataset(pathA);
-        const Dataset datasetB = readDataset(pathB);
-
-        std::cout << "Zbior A: " << pathA << '\n';
-        std::cout << "  wymiar: " << datasetA.dimension << '\n';
-        std::cout << "  liczba punktow: " << datasetA.points.size() << '\n';
-
-        std::cout << "Zbior B: " << pathB << '\n';
-        std::cout << "  wymiar: " << datasetB.dimension << '\n';
-        std::cout << "  liczba punktow: " << datasetB.points.size() << '\n';
-
-        if (datasetA.dimension != datasetB.dimension) {
-            std::cerr << "Blad: zbiory maja rozne wymiary\n";
-            return 2;
+        const Config config = parseArguments(std::vector<std::string>(argv + 1, argv + argc));
+        if (config.showHelp) {
+            std::cout << usageText(programName);
+            return 0;
         }
 
-        const double threshold = 1.5;
-        const double penalty = 1.0;
-
-        const MatchingResult result = solveBasic(datasetA, datasetB, threshold, penalty);
-
-        std::cout << "Liczba par: " << result.matches.size() << '\n';
-
-        for(const auto& m: result.matches)
-        {
-            std::cout << "  " << m.idA << " - " << m.idB << " (d = " << m.distance << ")\n";
+        const Dataset a = readDataset(config.fileA);
+        const Dataset b = readDataset(config.fileB);
+        if (a.dimension != b.dimension) {
+            throw std::runtime_error("dimension mismatch: " + config.fileA.string() + " has dimension "
+                                     + std::to_string(a.dimension) + ", " + config.fileB.string()
+                                     + " has dimension " + std::to_string(b.dimension));
         }
 
-        std::cout << "Nieprzypisane A: " << result.unmatchedA.size() << ", B: " << result.unmatchedB.size() << '\n';
-        std::cout << "Koszt: dist=" << result.distanceCost << " + pen=" << result.penaltyCost << " = " << result.totalCost << '\n';
+        const MatchingResult result = solve(config, a, b);
 
-        std::cout << "Laczna liczba punktow: "
-                  << datasetA.points.size() + datasetB.points.size() << '\n';
+        // Ostatnia kontrola przed zapisem: niepoprawny wynik nie może trafić do pliku.
+        const std::vector<std::string> errors = findMatchingErrors(result, a, b);
+        if (!errors.empty()) {
+            throw std::logic_error("internal error, solver returned an invalid matching: " + errors.front());
+        }
 
+        writeResult(result, config.output);
+        std::cout << result.mode << ": " << result.matches.size() << " matches, total_cost "
+                  << result.totalCost << " -> " << config.output.string() << '\n';
         return 0;
+    } catch (const ArgumentError& error) {
+        std::cerr << "Error: " << error.what() << '\n'
+                  << "Run '" << programName << " --help' for usage.\n";
+        return kExitArgumentError;
     } catch (const std::exception& error) {
-        std::cerr << "Blad wczytywania danych: " << error.what() << '\n';
-        return 1;
+        std::cerr << "Error: " << error.what() << '\n';
+        return kExitDataError;
     }
 }

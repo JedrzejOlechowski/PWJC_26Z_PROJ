@@ -5,3 +5,7 @@ a.out
 
 # Katalogi budowania CMake
 build/
+
+# Wyniki uruchomień i pozostałości zapisu
+result*.txt
+*.tmp
